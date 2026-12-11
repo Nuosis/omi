@@ -27,6 +27,7 @@ class Friend : WearableDevice, BatteryInformation, AudioRecordingDevice {
     var recording: Recording?
     
     var onReady: (() -> Void)?
+    var onBatteryLevelUpdated: ((UInt8) -> Void)?
     var shouldCaptureAudio: (() -> Bool)?
     var onCapturePaused: (() -> Void)?
     private var capturePaused = false
@@ -74,7 +75,9 @@ class Friend : WearableDevice, BatteryInformation, AudioRecordingDevice {
     }
     
     private func batteryCharacteristicUpdated(data: Data) {
+        guard !data.isEmpty else { return }
         batteryLevel = UInt8(littleEndian: data.withUnsafeBytes { $0.load(as: UInt8.self) })
+        onBatteryLevelUpdated?(batteryLevel)
         log.info("Received battery level \(self.batteryLevel)")
     }
     

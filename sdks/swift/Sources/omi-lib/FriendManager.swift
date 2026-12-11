@@ -101,6 +101,7 @@ class FriendManager {
     var transcriptCompletion: ((String?) -> Void)?
     
     var connectionCompletion: ((Bool) -> Void)?
+    var batteryCompletion: ((Int) -> Void)?
     let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
 
     lazy var whisper: Whisper? = {
@@ -216,6 +217,7 @@ class FriendManager {
         device.shouldCaptureAudio = nil
         device.onCapturePaused = nil
         device.onReady = nil
+        device.onBatteryLevelUpdated = nil
         device.onAudioPacketBoundary = nil
         transcriptionScheduler.reset()
         audioFileTimer?.invalidate()
@@ -301,6 +303,10 @@ class FriendManager {
 
     func connectionStatus(completion: @escaping(Bool) -> Void) {
         self.connectionCompletion = completion
+    }
+
+    func batteryStatus(completion: @escaping (Int) -> Void) {
+        self.batteryCompletion = completion
     }
     
     func startScan() {
@@ -411,6 +417,9 @@ extension FriendManager: BluetoothScannerDelegate {
     func connectToDevice(device: Friend) {
         print("[Omi] connecting to discovered device")
         let deviceUUID = device.id
+        device.onBatteryLevelUpdated = { [weak self] level in
+            self?.batteryCompletion?(Int(level))
+        }
         bleManager!.reconnect(to: deviceUUID)
         self.startRecordingWhenReady(device: device)
     }

@@ -56,6 +56,10 @@ public class OmiManager {
     self.friend_singleton.connectionStatus(completion: completion)
   }
 
+  public static func batteryLevelUpdated(completion: @escaping (Int) -> Void) {
+    self.friend_singleton.batteryStatus(completion: completion)
+  }
+
   /// Default live transcription uses on-device Whisper (existing path).
   public static func getLiveTranscription(device: Device, completion: @escaping (String?) -> Void) {
     if let device = self.singleton.seen_devices.first(where: { $0.id.uuidString == device.id }) {
