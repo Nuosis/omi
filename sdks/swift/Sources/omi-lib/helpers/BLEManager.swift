@@ -43,6 +43,8 @@ class BLEManager : NSObject, ObservableObject {
     
     var connectedDevice: WearableDevice?
     
+    private static var sharedCentralManager: CBCentralManager?
+
     private var deviceRegistry: WearableDeviceRegistry
 
     private var manager: CBCentralManager?
@@ -50,13 +52,19 @@ class BLEManager : NSObject, ObservableObject {
     
     private var uuidToConnect: UUID?
     private var peripheralToConnect: CBPeripheral?
+    private var pendingNotifyCharacteristics: Set<CBUUID> = []
 
     func reconnect(to: UUID) {
         uuidToConnect = to
-        if manager == nil {
-            manager = CBCentralManager(delegate: self, queue: nil, options: [
+        if let existing = Self.sharedCentralManager {
+            existing.delegate = self
+            manager = existing
+        } else {
+            let created = CBCentralManager(delegate: self, queue: nil, options: [
                 CBCentralManagerOptionRestoreIdentifierKey: "omi.listen.connection"
             ])
+            Self.sharedCentralManager = created
+            manager = created
         }
         if let manager, manager.state == .poweredOn {
             forceConnect()
@@ -65,20 +73,37 @@ class BLEManager : NSObject, ObservableObject {
     
     func stopConnecting() {
         uuidToConnect = nil
-        manager?.stopScan()
-        if let manager, let peripheralToConnect {
-            manager.cancelPeripheralConnection(peripheralToConnect)
+        pendingNotifyCharacteristics.removeAll()
+        if let manager, manager.delegate === self {
+            manager.stopScan()
+            if let peripheralToConnect {
+                manager.cancelPeripheralConnection(peripheralToConnect)
+            }
         }
+        peripheralToConnect = nil
     }
     
     func disconnect() {
+        pendingNotifyCharacteristics.removeAll()
         if let manager, let peripheral {
             manager.cancelPeripheralConnection(peripheral)
         }
+        if let manager, manager.delegate === self {
+            manager.delegate = nil
+        }
+        self.peripheral = nil
     }
     
     func setNotify(enabled: Bool, forCharacteristics characteristicId: CBUUID) {
+        if enabled {
+            pendingNotifyCharacteristics.insert(characteristicId)
+        } else {
+            pendingNotifyCharacteristics.remove(characteristicId)
+        }
         if let peripheral, let characteritic = characteristicsRegistry[characteristicId] {
+            if enabled {
+                pendingNotifyCharacteristics.remove(characteristicId)
+            }
             peripheral.setNotifyValue(enabled, for: characteritic)
         }
     }
@@ -138,6 +163,23 @@ extension BLEManager : CBCentralManagerDelegate {
         peripheral.delegate = self
         peripheral.discoverServices(nil)
     }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: (any Error)?) {
+        log.warning("Did fail to connect \(peripheral): \(error?.localizedDescription ?? "unknown")")
+        status = .disconnected
+        guard peripheralToConnect?.identifier == peripheral.identifier,
+              manager?.delegate === self else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self,
+                  let manager = self.manager,
+                  manager.delegate === self,
+                  manager.state == .poweredOn,
+                  self.peripheralToConnect?.identifier == peripheral.identifier,
+                  self.peripheral == nil else { return }
+            self.status = .connecting
+            manager.connect(peripheral, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
+        }
+    }
     
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, timestamp: CFAbsoluteTime, isReconnecting: Bool, error: (any Error)?) {
         log.info("Did disconnect \(peripheral), isReconnecting \(isReconnecting)")
@@ -185,13 +227,17 @@ extension BLEManager : CBPeripheralDelegate {
                 characteristicsRegistry[c.uuid] = c
                 log.debug("Discovered characteristic \(c)")
                 if let connectedDevice {
-                    if type(of: connectedDevice).deviceConfiguration.notifyCharacteristicsUUIDs.contains(c.uuid) {
+                    if type(of: connectedDevice).deviceConfiguration.notifyCharacteristicsUUIDs.contains(c.uuid)
+                        || pendingNotifyCharacteristics.remove(c.uuid) != nil {
                         log.debug("Asking for notifications")
                         peripheral.setNotifyValue(true, for: c)
                         peripheral.readValue(for: c)
                     } else {
                         peripheral.readValue(for: c)
                     }
+                } else if pendingNotifyCharacteristics.remove(c.uuid) != nil {
+                    log.debug("Asking for queued notifications")
+                    peripheral.setNotifyValue(true, for: c)
                 }
             }
         }
